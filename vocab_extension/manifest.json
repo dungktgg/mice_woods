@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Vocab Collector",
+  "version": "1.0",
+  "description": "Highlight words, right-click, and save them for your Flutter app.",
+  "permissions": ["contextMenus", "storage"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

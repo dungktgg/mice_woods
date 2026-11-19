@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <style>
+        body { font-family: system-ui, -apple-system, sans-serif; width: 360px; background: #f7f7f7; margin: 0; padding: 0; color: #111; }
+
+        /* Tabs System */
+        .tabs { display: flex; background: white; border-bottom: 2px solid #e5e5e5; }
+        .tab { flex: 1; padding: 14px; text-align: center; cursor: pointer; font-weight: bold; color: #888; border-bottom: 3px solid transparent; transition: 0.2s;}
+        .tab.active { color: #1cb0f6; border-bottom: 3px solid #1cb0f6; }
+        .content { display: none; padding: 16px; max-height: 420px; overflow-y: auto; }
+        .content.active { display: block; }
+
+        /* UI Elements */
+        input[type="text"], textarea { width: 100%; border: 2px solid #e5e5e5; border-radius: 12px; padding: 10px; font-size: 14px; box-sizing: border-box; margin-bottom: 12px; background: #f7f7f7;}
+        input[type="text"]:focus, textarea:focus { outline: none; border-color: #1cb0f6; background: white; }
+        button { padding: 12px; font-weight: 900; font-size: 14px; border: none; border-radius: 12px; cursor: pointer; transition: 0.1s; width: 100%; }
+        button:active { transform: translateY(2px); box-shadow: none !important;}
+
+        .btn-primary { background: #1cb0f6; color: white; box-shadow: 0 4px 0 #1899d6; margin-bottom: 12px;}
+        .btn-qr { background: #58cc02; color: white; box-shadow: 0 4px 0 #58a700; margin-bottom: 12px;}
+        .btn-danger { background: transparent; color: #ff4b4b; border: 2px solid #ff4b4b; margin-top: 8px;}
+        .btn-small { width: auto; padding: 6px 12px; background: #ff4b4b; color: white; box-shadow: 0 2px 0 #cc0000; font-size: 12px;}
+
+        /* Cards & Selection */
+        .toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; font-weight: bold; }
+        .card { background: white; border-radius: 12px; padding: 12px; margin-bottom: 10px; border: 2px solid #e5e5e5; display: flex; gap: 10px; align-items: center;}
+        .card-content { flex: 1; }
+        .word-title { font-size: 18px; font-weight: 900; margin-bottom: 6px; }
+        .chk { width: 18px; height: 18px; cursor: pointer; accent-color: #1cb0f6; }
+        .del-btn { background: #e5e5e5; color: #555; box-shadow: none; padding: 8px; border-radius: 8px; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; }
+        .del-btn:hover { background: #ff4b4b; color: white; }
+
+        /* QR Overlay Screen */
+        #qrOverlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #121212; z-index: 100; flex-direction: column; align-items: center; justify-content: center; color: white; }
+        #qrcode { background: white; padding: 16px; border-radius: 16px; margin-bottom: 20px; }
+        /* Force the high-res 512px canvas to fit on the screen clearly */
+        #qrcode canvas, #qrcode img { width: 300px !important; height: 300px !important; }
+    </style>
+</head>
+<body>
+
+<div class="tabs">
+    <div class="tab active" data-target="tab-library">Library</div>
+    <div class="tab" data-target="tab-add">Add Word</div>
+    <div class="tab" data-target="tab-batch">Batch Paste</div>
+</div>
+
+<!-- TAB 1: LIBRARY -->
+<div id="tab-library" class="content active">
+    <div class="toolbar">
+        <div>
+            <input type="checkbox" class="chk" id="selectAll">
+            <label for="selectAll" style="cursor: pointer;">Select All</label>
+        </div>
+        <button id="delSelectedBtn" class="btn-small">Delete Selected</button>
+    </div>
+
+    <div id="wordList"></div>
+
+    <div style="display: flex; gap: 10px; margin-top: 16px;">
+        <button class="btn-primary" id="copyBtn">Copy JSON</button>
+        <button class="btn-qr" id="qrBtn">Show QR</button>
+    </div>
+    <button class="btn-danger" id="clearBtn">Clear Collection</button>
+</div>
+
+<!-- TAB 2: MANUAL ADD -->
+<div id="tab-add" class="content">
+    <h3 style="margin-top: 0;">Type a new word</h3>
+    <input type="text" id="singleWord" placeholder="Word (e.g., Apple)">
+    <input type="text" id="singleMeaning" placeholder="Meaning (e.g., A red fruit)">
+    <button class="btn-primary" id="addSingleBtn">Add to Library</button>
+</div>
+
+<!-- TAB 3: BATCH PASTE -->
+<div id="tab-batch" class="content">
+    <h3 style="margin-top: 0;">Smart Paste</h3>
+    <p style="font-size: 12px; color: #666; margin-top: -10px;">Use '-', ':', or '=' to separate words.</p>
+    <textarea id="batchInput" rows="7" placeholder="dog : a loyal animal&#10;cat - a sneaky pet&#10;bird = flies around"></textarea>
+    <button class="btn-primary" id="addBatchBtn">Process & Save All</button>
+</div>
+
+<!-- QR FLIPBOOK OVERLAY -->
+<div id="qrOverlay">
+    <div id="qrcode"></div>
+    <div style="font-weight: 900; font-size: 18px; margin-bottom: 8px;" id="qrStatus">Part 1 of 1</div>
+    <div style="color: #888; font-size: 14px; margin-bottom: 24px; font-weight: 600;">Scan with the Flutter App</div>
+    <button class="btn-danger" id="closeQrBtn" style="width: auto; padding: 12px 32px; border: none;">Close</button>
+</div>
+
+<script src="qrcode.min.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

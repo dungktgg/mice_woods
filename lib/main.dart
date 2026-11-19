@@ -75,12 +75,14 @@ class VocabNote {
   final String id;
   String word;
   String meaning;
+  bool isKnown;
   DateTime dateAdded;
 
   VocabNote({
     required this.id,
     required this.word,
     required this.meaning,
+    this.isKnown = false,
     required this.dateAdded,
   });
 
@@ -88,15 +90,33 @@ class VocabNote {
     'id': id,
     'word': word,
     'meaning': meaning,
+    'isKnown': isKnown,
     'dateAdded': dateAdded.toIso8601String(),
   };
 
   factory VocabNote.fromJson(Map<String, dynamic> json) => VocabNote(
-    id: json['id'],
-    word: json['word'],
-    meaning: json['meaning'],
-    dateAdded: DateTime.parse(json['dateAdded']),
+    id: json['id']?.toString() ?? DateTime.now().microsecondsSinceEpoch.toString(),
+    word: (json['word'] ?? '').toString().trim(),
+    meaning: (json['meaning'] ?? '').toString().trim(),
+    isKnown: json['isKnown'] == true,
+    dateAdded: json['dateAdded'] != null
+        ? (DateTime.tryParse(json['dateAdded'].toString()) ?? DateTime.now())
+        : DateTime.now(),
   );
+}
+
+class QRImportResult {
+  final bool success;
+  final int addedCount;
+  final int duplicateCount;
+  final String message;
+
+  QRImportResult({
+    required this.success,
+    this.addedCount = 0,
+    this.duplicateCount = 0,
+    required this.message,
+  });
 }
 
 // --- STATE CONTROLLER ---
@@ -133,25 +153,84 @@ class VocabState extends ChangeNotifier {
     return json.encode(notes.map((e) => e.toJson()).toList());
   }
 
-  Future<bool> importJson(String jsonString) async {
+  Future<QRImportResult> importQrData(String rawData) async {
     try {
-      final List<dynamic> decoded = json.decode(jsonString);
-      final importedNotes = decoded.map((e) => VocabNote.fromJson(e)).toList();
-
-      if (importedNotes.length == 1 && notes.isNotEmpty) {
-        if (!notes.any((n) => n.id == importedNotes.first.id)) {
-          notes.insert(0, importedNotes.first);
-        }
+      final dynamic decoded = json.decode(rawData);
+      List<dynamic> list;
+      if (decoded is List) {
+        list = decoded;
+      } else if (decoded is Map) {
+        list = [decoded];
       } else {
-        notes = importedNotes;
+        return QRImportResult(success: false, message: 'Invalid QR Data!');
       }
 
-      _saveNotes();
-      return true;
+      final importedNotes = list
+          .whereType<Map>()
+          .map((e) => VocabNote.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+
+      if (importedNotes.isEmpty) {
+        return QRImportResult(
+          success: true,
+          addedCount: 0,
+          duplicateCount: 0,
+          message: 'No words found in QR code.',
+        );
+      }
+
+      int addedCount = 0;
+      int duplicateCount = 0;
+      final List<VocabNote> toAdd = [];
+
+      final existingWords = notes.map((n) => n.word.trim().toLowerCase()).toSet();
+      final existingIds = notes.map((n) => n.id).toSet();
+
+      for (final note in importedNotes) {
+        final cleanWord = note.word.trim().toLowerCase();
+        if (cleanWord.isEmpty) continue;
+
+        if (existingWords.contains(cleanWord) || existingIds.contains(note.id)) {
+          duplicateCount++;
+        } else {
+          existingWords.add(cleanWord);
+          existingIds.add(note.id);
+          toAdd.add(note);
+          addedCount++;
+        }
+      }
+
+      if (toAdd.isNotEmpty) {
+        notes.insertAll(0, toAdd);
+        _saveNotes();
+      }
+
+      String message;
+      if (addedCount > 0 && duplicateCount > 0) {
+        message = 'Imported $addedCount new word${addedCount > 1 ? 's' : ''} ($duplicateCount duplicate${duplicateCount > 1 ? 's' : ''} rejected)';
+      } else if (addedCount > 0 && duplicateCount == 0) {
+        message = 'QR Data Imported! ($addedCount word${addedCount > 1 ? 's' : ''})';
+      } else if (addedCount == 0 && duplicateCount > 0) {
+        message = 'Duplicate word${duplicateCount > 1 ? 's' : ''} rejected. No copies added.';
+      } else {
+        message = 'No new words to import.';
+      }
+
+      return QRImportResult(
+        success: true,
+        addedCount: addedCount,
+        duplicateCount: duplicateCount,
+        message: message,
+      );
     } catch (e) {
-      debugPrint("Error importing JSON: $e");
-      return false;
+      debugPrint("Error importing QR data: $e");
+      return QRImportResult(success: false, message: 'Invalid QR Data!');
     }
+  }
+
+  Future<bool> importJson(String jsonString) async {
+    final result = await importQrData(jsonString);
+    return result.success;
   }
 
   void toggleTheme() {
@@ -160,21 +239,25 @@ class VocabState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addSingle(String word, String meaning) {
+  void addSingle(String word, String meaning, {bool isKnown = false}) {
     notes.insert(0, VocabNote(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
       word: word.trim(),
       meaning: meaning.trim(),
+      isKnown: isKnown,
       dateAdded: DateTime.now(),
     ));
     _saveNotes();
   }
 
-  void updateNote(String id, String newWord, String newMeaning) {
+  void updateNote(String id, String newWord, String newMeaning, {bool? isKnown}) {
     final index = notes.indexWhere((n) => n.id == id);
     if (index != -1) {
       notes[index].word = newWord.trim();
       notes[index].meaning = newMeaning.trim();
+      if (isKnown != null) {
+        notes[index].isKnown = isKnown;
+      }
       _saveNotes();
     }
   }
@@ -305,9 +388,10 @@ class _LibraryScreenState extends State<LibraryScreen> {
   }
 
   void _launchQuiz(BuildContext context) {
-    if (widget.state.notes.length < 4) {
+    final eligibleWords = widget.state.notes.where((note) => !note.isKnown).toList();
+    if (eligibleWords.length < 4) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Add at least 4 words to your library to play the multiple choice quiz!')),
+        const SnackBar(content: Text('Add at least 4 unmarked words to your library to play the multiple choice quiz!')),
       );
       return;
     }
@@ -403,10 +487,19 @@ class _LibraryScreenState extends State<LibraryScreen> {
                   final text = clipboardData?.text?.trim() ?? '';
                   if (text.isEmpty) return;
 
-                  final success = await widget.state.importJson(text);
+                  final importResult = await widget.state.importQrData(text);
                   if (!context.mounted) return;
                   ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text(success ? 'Library updated!' : 'Invalid JSON!'), backgroundColor: success ? Colors.green : Colors.red),
+                    SnackBar(
+                      content: Text(importResult.success
+                          ? (importResult.addedCount > 0
+                              ? 'Library updated! (${importResult.addedCount} added${importResult.duplicateCount > 0 ? ', ${importResult.duplicateCount} duplicate(s) rejected' : ''})'
+                              : (importResult.duplicateCount > 0 ? 'Duplicate words rejected. No copies added.' : 'No new words found.'))
+                          : 'Invalid JSON!'),
+                      backgroundColor: !importResult.success
+                          ? Colors.red
+                          : (importResult.addedCount > 0 ? Colors.green : Colors.orange),
+                    ),
                   );
                   break;
                 case 'qr_export_all':
@@ -418,9 +511,14 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 case 'qr_scan':
                   final String? result = await Navigator.push(context, MaterialPageRoute(builder: (_) => const QRScannerScreen()));
                   if (result != null && context.mounted) {
-                    final success = await widget.state.importJson(result);
+                    final importResult = await widget.state.importQrData(result);
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(success ? 'QR Data Imported!' : 'Invalid QR Data!'), backgroundColor: success ? Colors.green : Colors.red),
+                      SnackBar(
+                        content: Text(importResult.message),
+                        backgroundColor: !importResult.success
+                            ? Colors.red
+                            : (importResult.addedCount > 0 ? Colors.green : Colors.orange),
+                      ),
                     );
                   }
                   break;
@@ -549,13 +647,30 @@ class NoteCard extends StatelessWidget {
             Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                    note.word,
-                    style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        color: isSelected ? Colors.blue : theme.textTheme.bodyLarge?.color
-                    )
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        note.word,
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: isSelected ? Colors.blue : theme.textTheme.bodyLarge?.color,
+                        ),
+                      ),
+                    ),
+                    if (note.isKnown)
+                      Container(
+                        margin: const EdgeInsets.only(left: 8),
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.green.withOpacity(0.18),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: const Text('Known', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w700)),
+                      ),
+                  ],
                 ),
                 if (note.meaning.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -595,6 +710,7 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
   final wordCtrl = TextEditingController();
   final meaningCtrl = TextEditingController();
   final batchCtrl = TextEditingController();
+  bool _isKnown = false;
 
   @override
   void initState() {
@@ -602,6 +718,7 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
     if (widget.existingNote != null) {
       wordCtrl.text = widget.existingNote!.word;
       meaningCtrl.text = widget.existingNote!.meaning;
+      _isKnown = widget.existingNote!.isKnown;
     }
   }
 
@@ -612,9 +729,9 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
     } else {
       if (wordCtrl.text.trim().isEmpty) return;
       if (widget.existingNote != null) {
-        widget.state.updateNote(widget.existingNote!.id, wordCtrl.text, meaningCtrl.text);
+        widget.state.updateNote(widget.existingNote!.id, wordCtrl.text, meaningCtrl.text, isKnown: _isKnown);
       } else {
-        widget.state.addSingle(wordCtrl.text, meaningCtrl.text);
+        widget.state.addSingle(wordCtrl.text, meaningCtrl.text, isKnown: _isKnown);
       }
     }
     Navigator.pop(context);
@@ -677,6 +794,14 @@ class _AddNoteScreenState extends State<AddNoteScreen> {
                       style: const TextStyle(fontSize: 18),
                       decoration: const InputDecoration(hintText: 'Type your meaning or notes here...', border: InputBorder.none),
                     ),
+                  ),
+                  CheckboxListTile(
+                    value: _isKnown,
+                    onChanged: (value) => setState(() => _isKnown = value ?? false),
+                    title: const Text('Known word'),
+                    subtitle: const Text('Hide it from multiple-choice quizzes.'),
+                    controlAffinity: ListTileControlAffinity.leading,
+                    contentPadding: EdgeInsets.zero,
                   ),
                   SizedBox(
                     width: double.infinity,
@@ -934,18 +1059,24 @@ class _MultipleChoiceQuizScreenState extends State<MultipleChoiceQuizScreen> {
   }
 
   void _setupQuiz() {
-    _quizWords = List.from(widget.state.notes)..shuffle();
+    _quizWords = widget.state.notes.where((note) => !note.isKnown).toList()..shuffle();
+    if (_quizWords.length < 4) {
+      _quizWords = [];
+      return;
+    }
     _generateOptions();
   }
 
   void _generateOptions() {
+    if (_quizWords.isEmpty) return;
+
     VocabNote currentWord = _quizWords[_currentIndex];
     Set<String> optionsSet = {currentWord.meaning};
 
-    List<VocabNote> shuffledLibrary = List.from(widget.state.notes)..shuffle();
+    List<VocabNote> shuffledLibrary = widget.state.notes.where((note) => !note.isKnown).toList()..shuffle();
     for (var note in shuffledLibrary) {
       if (optionsSet.length >= 4) break;
-      if (note.meaning.trim().isNotEmpty) {
+      if (note.meaning.trim().isNotEmpty && note.id != currentWord.id) {
         optionsSet.add(note.meaning);
       }
     }
@@ -1007,6 +1138,19 @@ class _MultipleChoiceQuizScreenState extends State<MultipleChoiceQuizScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_quizWords.isEmpty) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('Multiple Choice Quiz')),
+        body: const Center(
+          child: Text(
+            'Not enough words left to quiz. Mark some words as known to hide them.',
+            textAlign: TextAlign.center,
+            style: TextStyle(fontSize: 18),
+          ),
+        ),
+      );
+    }
+
     VocabNote currentWord = _quizWords[_currentIndex];
     final isDark = widget.state.isDarkMode;
 
