@@ -1,6 +1,7 @@
 document.addEventListener('DOMContentLoaded', () => {
   const wordListDiv = document.getElementById('wordList');
   const selectAllChk = document.getElementById('selectAll');
+  const geminiBtn = document.getElementById('geminiBtn');
   let currentNotes = [];
   let selectedIds = new Set();
 
@@ -14,57 +15,82 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  function updateGeminiButton() {
+    const emptyCount = currentNotes.filter(n => !(n.meaning || '').trim()).length;
+    geminiBtn.textContent = emptyCount > 0
+      ? `Ask Gemini (${emptyCount} Empty)`
+      : 'Ask Gemini (No Empty Words)';
+    geminiBtn.disabled = emptyCount === 0;
+    geminiBtn.style.opacity = emptyCount === 0 ? '0.5' : '1';
+  }
+
   // --- RENDER LIBRARY ---
   function renderWords() {
     chrome.storage.local.get({ vocabList: [] }, (data) => {
       currentNotes = data.vocabList;
       wordListDiv.innerHTML = '';
+      updateGeminiButton();
 
       if (currentNotes.length === 0) {
-        wordListDiv.innerHTML = '<div style="text-align:center; color:#888; padding: 20px; font-weight:bold;">Library is empty.</div>';
+        const empty = document.createElement('div');
+        empty.style.cssText = 'text-align:center; color:#888; padding: 20px; font-weight:bold;';
+        empty.textContent = 'Library is empty.';
+        wordListDiv.appendChild(empty);
         selectAllChk.checked = false;
         return;
       }
 
       currentNotes.forEach((note, index) => {
-        const isChecked = selectedIds.has(note.id) ? 'checked' : '';
         const card = document.createElement('div');
         card.className = 'card';
-        card.innerHTML = `
-          <input type="checkbox" class="chk note-chk" data-id="${note.id}" ${isChecked}>
-          <div class="card-content">
-            <div class="word-title">${note.word}</div>
-            <input type="text" class="meaning-input" data-index="${index}" placeholder="Type meaning..." value="${note.meaning || ''}">
-          </div>
-          <button class="del-btn" data-id="${note.id}">✖</button>
-        `;
+
+        const chk = document.createElement('input');
+        chk.type = 'checkbox';
+        chk.className = 'chk note-chk';
+        chk.checked = selectedIds.has(note.id);
+        chk.addEventListener('change', (e) => {
+          if (e.target.checked) selectedIds.add(note.id);
+          else selectedIds.delete(note.id);
+          selectAllChk.checked = (selectedIds.size === currentNotes.length);
+        });
+
+        const content = document.createElement('div');
+        content.className = 'card-content';
+
+        const title = document.createElement('div');
+        title.className = 'word-title';
+        title.textContent = note.word || '';
+
+        const meaningInput = document.createElement('input');
+        meaningInput.type = 'text';
+        meaningInput.className = 'meaning-input';
+        meaningInput.placeholder = 'Type meaning...';
+        meaningInput.value = note.meaning || '';
+        meaningInput.addEventListener('input', (e) => {
+          currentNotes[index].meaning = e.target.value;
+          chrome.storage.local.set({ vocabList: currentNotes });
+          updateGeminiButton();
+        });
+
+        content.appendChild(title);
+        content.appendChild(meaningInput);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'del-btn';
+        delBtn.textContent = '✖';
+        delBtn.addEventListener('click', () => {
+          currentNotes = currentNotes.filter(n => n.id !== note.id);
+          selectedIds.delete(note.id);
+          chrome.storage.local.set({ vocabList: currentNotes }, renderWords);
+        });
+
+        card.appendChild(chk);
+        card.appendChild(content);
+        card.appendChild(delBtn);
         wordListDiv.appendChild(card);
       });
 
-      document.querySelectorAll('.meaning-input').forEach(input => {
-        input.addEventListener('input', (e) => {
-          currentNotes[e.target.getAttribute('data-index')].meaning = e.target.value;
-          chrome.storage.local.set({ vocabList: currentNotes });
-        });
-      });
-
-      document.querySelectorAll('.note-chk').forEach(chk => {
-        chk.addEventListener('change', (e) => {
-          const id = e.target.getAttribute('data-id');
-          if (e.target.checked) selectedIds.add(id);
-          else selectedIds.delete(id);
-          selectAllChk.checked = (selectedIds.size === currentNotes.length);
-        });
-      });
-
-      document.querySelectorAll('.del-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-          const id = e.target.getAttribute('data-id');
-          currentNotes = currentNotes.filter(n => n.id !== id);
-          selectedIds.delete(id);
-          chrome.storage.local.set({ vocabList: currentNotes }, renderWords);
-        });
-      });
+      selectAllChk.checked = (selectedIds.size === currentNotes.length && currentNotes.length > 0);
     });
   }
 
@@ -88,7 +114,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   document.getElementById('clearBtn').addEventListener('click', () => {
-    if(confirm("Are you sure you want to completely clear your Web Library?")) {
+    if (confirm("Are you sure you want to completely clear your Web Library?")) {
       selectedIds.clear();
       chrome.storage.local.set({ vocabList: [] }, renderWords);
     }
@@ -100,12 +126,20 @@ document.addEventListener('DOMContentLoaded', () => {
     const meaning = document.getElementById('singleMeaning').value.trim();
     if (!word) return;
 
-    currentNotes.unshift({
-      id: Date.now().toString(),
-      word: word,
-      meaning: meaning,
-      dateAdded: new Date().toISOString()
-    });
+    const normalized = word.toLowerCase();
+    const existing = currentNotes.find(n => (n.word || '').trim().toLowerCase() === normalized);
+    if (existing) {
+      if (!(existing.meaning || '').trim() && meaning) {
+        existing.meaning = meaning;
+      }
+    } else {
+      currentNotes.unshift({
+        id: `${Date.now()}_0`,
+        word: word,
+        meaning: meaning,
+        dateAdded: new Date().toISOString()
+      });
+    }
 
     chrome.storage.local.set({ vocabList: currentNotes }, () => {
       document.getElementById('singleWord').value = '';
@@ -116,36 +150,64 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // --- BATCH PASTE (TAB 3) ---
+  function parseBatchLine(rawLine) {
+    let line = rawLine.trim().replace(/^\d+[.)]\s+/, '').replace(/^[-*•]\s+/, '').trim();
+    if (!line) return null;
+
+    const spaced = [' — ', ' – ', ' - ', ' : ', ' = '];
+    for (const sep of spaced) {
+      const idx = line.indexOf(sep);
+      if (idx !== -1) {
+        return {
+          word: line.substring(0, idx).trim(),
+          meaning: line.substring(idx + sep.length).trim(),
+        };
+      }
+    }
+
+    const compact = line.match(/[:=]|\s+-|-\s+/);
+    if (compact) {
+      return {
+        word: line.substring(0, compact.index).trim(),
+        meaning: line.substring(compact.index + compact[0].length).trim(),
+      };
+    }
+
+    return { word: line, meaning: '' };
+  }
+
   document.getElementById('addBatchBtn').addEventListener('click', () => {
     const text = document.getElementById('batchInput').value.trim();
     if (!text) return;
 
     const lines = text.split(/\r?\n/);
-    const separators = [' - ', ' : ', ' = ', ':', '-', '='];
+    const baseTime = Date.now();
+    const toPrepend = [];
 
-    lines.forEach((line, index) => {
-        line = line.trim();
-        if (!line) return;
+    lines.forEach((rawLine, index) => {
+      const parsed = parseBatchLine(rawLine);
+      if (!parsed || !parsed.word) return;
 
-        let word = line;
-        let meaning = '';
+      const normalized = parsed.word.toLowerCase();
+      const existing = currentNotes.find(n => (n.word || '').trim().toLowerCase() === normalized) ||
+        toPrepend.find(n => n.word.trim().toLowerCase() === normalized);
 
-        for (let sep of separators) {
-            if (line.includes(sep)) {
-                const idx = line.indexOf(sep);
-                word = line.substring(0, idx).trim();
-                meaning = line.substring(idx + sep.length).trim();
-                break;
-            }
+      if (existing) {
+        if (!(existing.meaning || '').trim() && parsed.meaning) {
+          existing.meaning = parsed.meaning;
         }
+        return;
+      }
 
-        currentNotes.unshift({
-            id: (Date.now() + index).toString(),
-            word: word,
-            meaning: meaning,
-            dateAdded: new Date().toISOString()
-        });
+      toPrepend.push({
+        id: `${baseTime}_${index}`,
+        word: parsed.word,
+        meaning: parsed.meaning,
+        dateAdded: new Date().toISOString()
+      });
     });
+
+    currentNotes.unshift(...toPrepend);
 
     chrome.storage.local.set({ vocabList: currentNotes }, () => {
       document.getElementById('batchInput').value = '';
@@ -164,6 +226,38 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  // --- ASK GEMINI FOR EMPTY MEANINGS ---
+  geminiBtn.addEventListener('click', () => {
+    const unknown = currentNotes
+      .filter(n => !(n.meaning || '').trim())
+      .map(n => n.word.trim())
+      .filter(Boolean);
+    if (unknown.length === 0) return;
+
+    const prompt = [
+      'Look up clear, accurate, concise meanings for these vocabulary words.',
+      '',
+      'STRICT OUTPUT RULES:',
+      '1. Output ONLY inside a single plain text code block with no intro, no outro, and no extra explanation.',
+      '2. Put one word per line in this exact format:',
+      'word - concise meaning',
+      '3. Always use " - " (space, hyphen, space) as the separator.',
+      '4. Keep each word on the left spelled exactly as given below.',
+      '5. Keep each meaning short (1 clear phrase or sentence) with NO numbering, NO bullet points, NO markdown bold (**), and NO line breaks inside a meaning.',
+      '',
+      'Example:',
+      'ephemeral - lasting for a very short time',
+      'ubiquitous - present, appearing, or found everywhere',
+      '',
+      'Words:',
+      ...unknown
+    ].join('\n');
+
+    navigator.clipboard.writeText(prompt).catch(() => {});
+    const url = `https://gemini.google.com/app?q=${encodeURIComponent(prompt)}`;
+    window.open(url, '_blank');
+  });
+
   // --- HIGH-SPEED ANIMATED QR FLIPBOOK ---
   let qrInterval;
   let qrInstance = null;
@@ -173,8 +267,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const payload = JSON.stringify(currentNotes);
 
-    // Maximize chunk size so Flutter takes fewer frames to build the string
-    const chunkSize = 750;
+    // Keep chunk size <= 600 chars so multi-byte UTF-8 payloads fit cleanly in QR codes
+    const chunkSize = 600;
     const chunks = [];
 
     if (payload.length <= chunkSize) {
@@ -192,7 +286,6 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentIndex = 0;
     const qrcodeContainer = document.getElementById('qrcode');
 
-    // Generate high-resolution QR codes to prevent crashing/blurring
     const renderQR = (text) => {
       if (!qrInstance) {
         qrcodeContainer.innerHTML = '';
@@ -200,9 +293,9 @@ document.addEventListener('DOMContentLoaded', () => {
           text: text,
           width: 512,
           height: 512,
-          colorDark : "#000000",
-          colorLight : "#ffffff",
-          correctLevel : QRCode.CorrectLevel.L
+          colorDark: "#000000",
+          colorLight: "#ffffff",
+          correctLevel: QRCode.CorrectLevel.L
         });
       } else {
         qrInstance.clear();
@@ -218,7 +311,7 @@ document.addEventListener('DOMContentLoaded', () => {
         currentIndex = (currentIndex + 1) % chunks.length;
         renderQR(chunks[currentIndex]);
         document.getElementById('qrStatus').innerText = `Part ${currentIndex + 1} of ${chunks.length}`;
-      }, 400); // 400ms = High speed flashing just like Android Native!
+      }, 400);
     } else {
       document.getElementById('qrStatus').innerText = "Ready to scan!";
     }

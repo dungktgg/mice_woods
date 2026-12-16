@@ -6,18 +6,22 @@ chrome.runtime.onInstalled.addListener(() => {
   });
 });
 
-chrome.contextMenus.onClicked.addListener((info, tab) => {
+chrome.contextMenus.onClicked.addListener((info) => {
   if (info.menuItemId === "save-vocab") {
-    const word = info.selectionText.trim();
+    const word = (info.selectionText || "").trim();
+    if (!word) return;
 
     chrome.storage.local.get({ vocabList: [] }, (data) => {
       const list = data.vocabList;
+      const normalized = word.toLowerCase();
+      if (list.some((n) => (n.word || "").trim().toLowerCase() === normalized)) {
+        return; // Reject duplicate word
+      }
 
-      // Formats exactly like the Flutter VocabNote class
       const newNote = {
         id: (Date.now() * 1000 + Math.floor(Math.random() * 1000)).toString(),
         word: word,
-        meaning: "", // You can type the meaning later in the app
+        meaning: "",
         dateAdded: new Date().toISOString()
       };
 

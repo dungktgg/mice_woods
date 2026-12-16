@@ -1,12 +1,19 @@
 {
   "manifest_version": 3,
   "name": "Vocab Collector",
-  "version": "1.0",
-  "description": "Highlight words, right-click, and save them for your Flutter app.",
+  "version": "1.1",
+  "description": "Highlight words, right-click, save them, and auto-fill Gemini prompts.",
   "permissions": ["contextMenus", "storage"],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["gemini_prefill.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_popup": "popup.html"
   }
